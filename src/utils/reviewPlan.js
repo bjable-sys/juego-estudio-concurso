@@ -29,6 +29,11 @@ export function buildReviewPlan({ criticalArticles = [], courses = [] }) {
   return criticalArticles.slice(0, 3).map((article) => {
     const route = findChallengeForArticle(courses, article.article);
     const reasonParts = [];
+    const reference = article.reference || `${article.norma ? `${article.norma} ` : ''}${
+      String(article.article || '').toLowerCase().startsWith('art')
+        ? article.article
+        : `Artículo ${article.article}`
+    }`;
 
     if (article.errors) {
       reasonParts.push(`${article.errors} errores acumulados`);
@@ -48,9 +53,10 @@ export function buildReviewPlan({ criticalArticles = [], courses = [] }) {
       errorRate: article.errorRate,
       errors: article.errors,
       answered: article.answered,
+      reference,
       route,
       reason: reasonParts.join(', '),
-      recommendation: `Repasa el ${article.article} y luego haz un quiz de recuperacion.`,
+      recommendation: `Repasa ${reference} y luego haz un quiz de recuperacion.`,
     };
   });
 }

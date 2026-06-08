@@ -471,9 +471,60 @@ function getModuleMetrics(module, courseProgress, levelId = '') {
 function findQuestionMeta(questionLike, questionBank = questions) {
   return (
     questionBank.find((question) => question.Pregunta === questionLike?.Pregunta) ||
+    questionBank.find(
+      (question) =>
+        question.Articulo === questionLike?.Articulo &&
+        (!questionLike?.cursoId || question.cursoId === questionLike.cursoId) &&
+        (!questionLike?.nivelId || question.nivelId === questionLike.nivelId) &&
+        (!questionLike?.retoId || question.retoId === questionLike.retoId)
+    ) ||
     questionBank.find((question) => question.Articulo === questionLike?.Articulo) ||
     {}
   );
+}
+
+function formatArticleReference({ norma = '', article = '' } = {}) {
+  const cleanNorma = norma && norma !== 'Norma no registrada' ? norma : '';
+  const cleanArticle = String(article || '').trim();
+  const articleLabel = cleanArticle.toLowerCase().startsWith('art')
+    ? cleanArticle
+    : `Artículo ${cleanArticle || 'sin registrar'}`;
+
+  return cleanNorma ? `${cleanNorma} ${articleLabel}` : articleLabel;
+}
+
+function enrichAttemptsWithQuestionMeta(attempts = [], questionBank = questions) {
+  return attempts.map((attempt) => ({
+    ...attempt,
+    answers: (attempt.answers || []).map((answer) => {
+      const meta = findQuestionMeta(
+        {
+          Pregunta: answer.Pregunta,
+          Articulo: answer.Articulo,
+          cursoId: answer.cursoId || answer.courseId || attempt.courseId,
+          nivelId: answer.nivelId || answer.levelId || attempt.sectionId,
+          retoId: answer.retoId || answer.challengeId || attempt.moduleId,
+        },
+        questionBank
+      );
+
+      return {
+        ...answer,
+        Articulo: answer.Articulo || meta.Articulo,
+        Norma: answer.Norma || meta.Norma,
+        Subnivel: answer.Subnivel || meta.Subnivel,
+      };
+    }),
+    failedQuestions: (attempt.failedQuestions || []).map((question) => {
+      const meta = findQuestionMeta(question, questionBank);
+
+      return {
+        ...question,
+        Articulo: question.Articulo || meta.Articulo,
+        Norma: question.Norma || meta.Norma,
+      };
+    }),
+  }));
 }
 
 function average(items) {
@@ -593,25 +644,47 @@ function buildArticleStats(attempts, questionBank = questions) {
   const articleMap = {};
   const totalErrors = attempts.reduce((sum, attempt) => sum + Number(attempt.errors || 0), 0);
 
+  function ensureArticleEntry({ article, norma }) {
+    const cleanArticle = article || 'Sin articulo';
+
+    if (!articleMap[cleanArticle]) {
+      articleMap[cleanArticle] = {
+        article: cleanArticle,
+        norma: norma || 'Norma no registrada',
+        errors: 0,
+        answered: 0,
+      };
+    }
+
+    if ((!articleMap[cleanArticle].norma || articleMap[cleanArticle].norma === 'Norma no registrada') && norma) {
+      articleMap[cleanArticle].norma = norma;
+    }
+
+    return articleMap[cleanArticle];
+  }
+
   attempts.forEach((attempt) => {
     if (attempt.answers?.length) {
       attempt.answers.forEach((answer) => {
-        const meta = findQuestionMeta({ Pregunta: answer.Pregunta, Articulo: answer.Articulo }, questionBank);
-        const article = answer.Articulo || meta.Articulo || 'Sin artículo';
+        const meta = findQuestionMeta(
+          {
+            Pregunta: answer.Pregunta,
+            Articulo: answer.Articulo,
+            cursoId: answer.cursoId || attempt.courseId,
+            nivelId: answer.nivelId || attempt.sectionId,
+            retoId: answer.retoId || attempt.moduleId,
+          },
+          questionBank
+        );
+        const entry = ensureArticleEntry({
+          article: answer.Articulo || meta.Articulo,
+          norma: answer.Norma || meta.Norma,
+        });
 
-        if (!articleMap[article]) {
-          articleMap[article] = {
-            article,
-            norma: answer.Norma || meta.Norma || 'Norma no registrada',
-            errors: 0,
-            answered: 0,
-          };
-        }
-
-        articleMap[article].answered += 1;
+        entry.answered += 1;
 
         if (answer.Correcta === false) {
-          articleMap[article].errors += 1;
+          entry.errors += 1;
         }
       });
       return;
@@ -619,36 +692,30 @@ function buildArticleStats(attempts, questionBank = questions) {
 
     (attempt.failedQuestions || []).forEach((question) => {
       const meta = findQuestionMeta(question, questionBank);
-      const article = question.Articulo || meta.Articulo || 'Sin artículo';
+      const entry = ensureArticleEntry({
+        article: question.Articulo || meta.Articulo,
+        norma: question.Norma || meta.Norma,
+      });
 
-      if (!articleMap[article]) {
-        articleMap[article] = {
-          article,
-          norma: meta.Norma || 'Norma no registrada',
-          errors: 0,
-          answered: 0,
-        };
-      }
-
-      articleMap[article].errors += 1;
-      articleMap[article].answered += 1;
+      entry.errors += 1;
+      entry.answered += 1;
     });
   });
 
   return Object.values(articleMap)
     .map((item) => ({
       ...item,
+      reference: formatArticleReference(item),
       errorRate: item.answered ? Math.round((item.errors / item.answered) * 100) : 0,
       errorShare: totalErrors ? Math.round((item.errors / totalErrors) * 100) : 0,
-      recommendation: `Repasa el ${item.article} porque concentra ${
+      recommendation: `Repasa ${formatArticleReference(item)} porque concentra ${
         totalErrors ? Math.round((item.errors / totalErrors) * 100) : 0
       }% de tus errores.`,
     }))
     .sort((a, b) => b.errors - a.errors || b.errorRate - a.errorRate);
 }
-
 function buildUserStats(userProgress, courseList, allCourseMetrics, generalProgress, questionBank = questions) {
-  const attempts = collectUserAttempts(userProgress, courseList);
+  const attempts = enrichAttemptsWithQuestionMeta(collectUserAttempts(userProgress, courseList), questionBank);
   const miniAttempts = attempts.filter((attempt) => attempt.type === CHALLENGE_QUIZ_TYPE);
   const evaluationAttempts = attempts.filter((attempt) => attempt.type === LEVEL_BOSS_EVALUATION_TYPE);
   const recoveryAttempts = attempts.filter((attempt) => attempt.type === RECOVERY_QUIZ_TYPE);
@@ -679,7 +746,11 @@ function buildUserStats(userProgress, courseList, allCourseMetrics, generalProgr
   });
 
   const articleStats = buildArticleStats(attempts, questionBank);
-  const articleMastery = buildArticleMastery(attempts);
+  const articleMastery = buildArticleMastery(attempts).map((item) => ({
+    ...item,
+    reference: formatArticleReference(item),
+    recommendation: `Repasa ${formatArticleReference(item)}. Tienes ${item.correctRate}% de aciertos y concentra ${item.errors} errores.`,
+  }));
   const criticalArticles = buildCriticalArticles(articleMastery);
   const reviewPlan = buildReviewPlan({ criticalArticles, courses: courseList });
   const preparation = calculateScopedPreparation({ attempts, questionBank });
@@ -822,7 +893,7 @@ function buildUserStats(userProgress, courseList, allCourseMetrics, generalProgr
       .sort((a, b) => a.title.localeCompare(b.title)),
     generalProgress,
     studyRecommendation: criticalArticle
-      ? `Tu prioridad de repaso es: ${criticalArticle.article}${
+      ? `Tu prioridad de repaso es: ${criticalArticle.reference || formatArticleReference(criticalArticle)}${
           weakModule ? `, reto ${weakModule.title}` : ''
         }${weakSection ? `, nivel ${weakSection.title}` : ''}, porque concentra tu mayor riesgo de error.`
       : 'Tu prioridad ahora es completar más quizzes de reto y evaluaciones para detectar debilidades reales.',
@@ -834,11 +905,15 @@ function filterAttemptsByCourse(attempts, courseId) {
 }
 
 function buildCourseDiagnostic({ course, allAttempts, questionBank }) {
-  const attempts = filterAttemptsByCourse(allAttempts, course.id);
+  const attempts = enrichAttemptsWithQuestionMeta(filterAttemptsByCourse(allAttempts, course.id), questionBank);
   const totalQuestions = attempts.reduce((sum, attempt) => sum + Number(attempt.totalQuestions || 0), 0);
   const totalCorrect = attempts.reduce((sum, attempt) => sum + Number(attempt.correct || 0), 0);
   const totalErrors = attempts.reduce((sum, attempt) => sum + Number(attempt.errors || 0), 0);
-  const articleMastery = buildArticleMastery(attempts);
+  const articleMastery = buildArticleMastery(attempts).map((item) => ({
+    ...item,
+    reference: formatArticleReference(item),
+    recommendation: `Repasa ${formatArticleReference(item)}. Tienes ${item.correctRate}% de aciertos y concentra ${item.errors} errores.`,
+  }));
   const criticalArticles = buildCriticalArticles(articleMastery);
   const reviewPlan = buildReviewPlan({ criticalArticles, courses: [course] });
   const preparation = calculateScopedPreparation({
@@ -3730,6 +3805,10 @@ function WelcomeScreen({
   const [authMode, setAuthMode] = useState('signin');
   const [authForm, setAuthForm] = useState({ email: '', password: '', displayName: '' });
   const cloudReady = cloudConfig?.configured;
+  const showAdvancedAccess =
+    import.meta.env.DEV ||
+    new URLSearchParams(window.location.search).get('local') === 'true';
+  const accessGridClass = showAdvancedAccess ? 'access-mode-grid' : 'access-mode-grid public-login-grid';
 
   function handleCloudSubmit(event) {
     event.preventDefault();
@@ -3753,67 +3832,76 @@ function WelcomeScreen({
           donde dejaste tu preparación.
         </p>
 
-        <div className="access-mode-grid">
-          <form className="access-panel access-panel-local" onSubmit={onAccess}>
-            <div className="access-panel-heading">
-              <span className="status-pill warning">Modo local</span>
-              <p>Guarda datos solo en este navegador.</p>
-            </div>
+        <div className={accessGridClass}>
+          {showAdvancedAccess && (
+            <form className="access-panel access-panel-local" onSubmit={onAccess}>
+              <div className="access-panel-heading">
+                <span className="status-pill warning">Modo local</span>
+                <p>Guarda datos solo en este navegador.</p>
+              </div>
 
-            {users.length > 0 && (
-              <label htmlFor="saved-users">
-                Usuario existente
-                <select
-                  id="saved-users"
-                  value={selectedLoginUser}
-                  onChange={(event) => {
-                    setSelectedLoginUser(event.target.value);
-                    setNewUserName('');
-                  }}
-                >
-                  <option value="" disabled>
-                    Selecciona un usuario
-                  </option>
-                  {users.map((user) => (
-                    <option key={user} value={user}>
-                      {user}
+              {users.length > 0 && (
+                <label htmlFor="saved-users">
+                  Usuario existente
+                  <select
+                    id="saved-users"
+                    value={selectedLoginUser}
+                    onChange={(event) => {
+                      setSelectedLoginUser(event.target.value);
+                      setNewUserName('');
+                    }}
+                  >
+                    <option value="" disabled>
+                      Selecciona un usuario
                     </option>
-                  ))}
-                </select>
+                    {users.map((user) => (
+                      <option key={user} value={user}>
+                        {user}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label htmlFor="new-user">
+                Nuevo usuario local
+                <input
+                  id="new-user"
+                  type="text"
+                  value={newUserName}
+                  onChange={(event) => setNewUserName(event.target.value)}
+                  placeholder="Escribe tu nombre"
+                />
               </label>
-            )}
 
-            <label htmlFor="new-user">
-              Nuevo usuario local
-              <input
-                id="new-user"
-                type="text"
-                value={newUserName}
-                onChange={(event) => setNewUserName(event.target.value)}
-                placeholder="Escribe tu nombre"
-              />
-            </label>
-
-            <button className="primary-button large-button" type="submit">
-              Entrar en modo local
-            </button>
-          </form>
+              <button className="primary-button large-button" type="submit">
+                Entrar en modo local
+              </button>
+            </form>
+          )}
 
           <form className="access-panel access-panel-cloud" onSubmit={handleCloudSubmit}>
             <div className="access-panel-heading">
-              <span className={cloudReady ? 'status-pill success' : 'status-pill warning'}>Modo nube</span>
-              <p>{cloudReady ? 'Usa Supabase Auth.' : 'Faltan variables Supabase en .env.'}</p>
+              {showAdvancedAccess && (
+                <span className={cloudReady ? 'status-pill success' : 'status-pill warning'}>Modo nube</span>
+              )}
+              <h2>{authMode === 'signup' ? 'Crear cuenta' : 'Iniciar sesion'}</h2>
+              <p>
+                {cloudReady
+                  ? 'Ingresa con tu cuenta para continuar tu entrenamiento.'
+                  : 'La conexion de acceso no esta configurada.'}
+              </p>
             </div>
 
             {authSession && cloudProfile ? (
               <div className="cloud-session-card">
                 <strong>{cloudProfile.display_name}</strong>
-                <small>{cloudProfile.role} - {cloudProfile.id}</small>
+                {showAdvancedAccess && <small>{cloudProfile.role} - {cloudProfile.id}</small>}
                 <button className="primary-button" type="button" onClick={onCloudContinue} disabled={authLoading}>
-                  Entrar en modo nube
+                  Entrar
                 </button>
                 <button className="secondary-button" type="button" onClick={onCloudSignOut} disabled={authLoading}>
-                  Cerrar sesion Supabase
+                  Cerrar sesion
                 </button>
               </div>
             ) : (
@@ -3873,30 +3961,34 @@ function WelcomeScreen({
                 </label>
 
                 <button className="primary-button large-button" type="submit" disabled={!cloudReady || authLoading}>
-                  {authLoading ? 'Procesando...' : authMode === 'signup' ? 'Crear cuenta nube' : 'Entrar con Supabase'}
+                  {authLoading ? 'Procesando...' : authMode === 'signup' ? 'Crear cuenta' : 'Entrar'}
                 </button>
               </>
             )}
 
             {authMessage && <p className="form-message cloud-auth-message">{authMessage}</p>}
-            <button
-              className="secondary-button"
-              type="button"
-              onClick={onTestSupabaseSession}
-              disabled={!cloudReady || authLoading}
-            >
-              Probar sesion Supabase
-            </button>
-            <SupabaseAuthDiagnostic
-              cloudReady={cloudReady}
-              authSession={authSession}
-              cloudProfile={cloudProfile}
-              diagnostic={authDiagnostic}
-              currentMode={authSession ? 'nube' : currentMode}
-            />
-            <p className="helper-text">
-              En este paso la sesion nube identifica al usuario, pero el progreso todavia no se migra automaticamente.
-            </p>
+            {showAdvancedAccess && (
+              <>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={onTestSupabaseSession}
+                  disabled={!cloudReady || authLoading}
+                >
+                  Probar sesion Supabase
+                </button>
+                <SupabaseAuthDiagnostic
+                  cloudReady={cloudReady}
+                  authSession={authSession}
+                  cloudProfile={cloudProfile}
+                  diagnostic={authDiagnostic}
+                  currentMode={authSession ? 'nube' : currentMode}
+                />
+                <p className="helper-text">
+                  En desarrollo puedes probar modo local, diagnostico de sesion y configuracion de nube.
+                </p>
+              </>
+            )}
           </form>
         </div>
       </section>
@@ -6898,7 +6990,7 @@ function CourseStatsView({
                       <span className={`mastery-badge ${item.mastery.key}`}>{item.mastery.label}</span>
                       <span>{item.correctRate}% aciertos</span>
                     </div>
-                    <h3>{item.article}</h3>
+                    <h3>{item.reference || formatArticleReference(item)}</h3>
                     <p>{item.reason}</p>
                     <strong>{item.recommendation}</strong>
                     <div className="module-actions">
@@ -6952,7 +7044,7 @@ function CourseStatsView({
                         <span className={`mastery-badge ${item.mastery.key}`}>{item.mastery.label}</span>
                         <span>{item.errors} errores</span>
                       </div>
-                      <h3>{item.article}</h3>
+                      <h3>{item.reference || formatArticleReference(item)}</h3>
                       <p>{item.norma}</p>
                       <ProgressBar value={item.correctRate} label="Porcentaje de aciertos" />
                       <small>
@@ -7188,7 +7280,7 @@ function StatsView({
                   <span className={`mastery-badge ${item.mastery.key}`}>{item.mastery.label}</span>
                   <span>{item.correctRate}% aciertos</span>
                 </div>
-                <h3>{item.article}</h3>
+                <h3>{item.reference || formatArticleReference(item)}</h3>
                 <p>{item.reason}</p>
                 <strong>{item.recommendation}</strong>
                 <div className="module-actions">
@@ -7392,7 +7484,7 @@ function StatsView({
                   <span className={`mastery-badge ${item.mastery.key}`}>{item.mastery.label}</span>
                   <span>{item.errors} errores</span>
                 </div>
-                <h3>{item.article}</h3>
+                <h3>{item.reference || formatArticleReference(item)}</h3>
                 <p>{item.norma}</p>
                 <ProgressBar value={item.correctRate} label="Porcentaje de aciertos" />
                 <small>
@@ -7425,7 +7517,7 @@ function StatsView({
                   <span className="badge">{item.errorRate}% error</span>
                   <span>{item.errors} errores</span>
                 </div>
-                <h3>{item.article}</h3>
+                <h3>{item.reference || formatArticleReference(item)}</h3>
                 <p>{item.norma}</p>
                 <ProgressBar value={item.errorRate} label="Porcentaje de error" />
                 <small>{item.answered} veces respondido</small>

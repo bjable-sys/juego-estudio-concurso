@@ -263,6 +263,11 @@ h3 {
   margin-top: 36px;
 }
 
+.public-login-grid {
+  grid-template-columns: minmax(0, 520px);
+  justify-content: start;
+}
+
 .access-mode-grid .access-panel {
   grid-template-columns: minmax(0, 1fr);
   margin-top: 0;
