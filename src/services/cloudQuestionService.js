@@ -243,6 +243,82 @@ export async function upsertQuestionsToCloud(localQuestions) {
   };
 }
 
+export async function updateCloudQuestion(question) {
+  const client = requireSupabase();
+  await requireAdmin(client);
+  const routes = await getCloudRoutes(client);
+  const validation = validateCloudQuestionRows([question], routes);
+
+  if (validation.errors.length) {
+    throw new Error(validation.errors[0].errors.join('. '));
+  }
+
+  const [cloudQuestion] = validation.valid;
+  const { error } = await client.from('questions').upsert(cloudQuestion, { onConflict: 'id' });
+
+  if (error) {
+    throw error;
+  }
+
+  return toAppQuestion(cloudQuestion);
+}
+
+export async function deleteCloudQuestion(questionId) {
+  const client = requireSupabase();
+  await requireAdmin(client);
+
+  if (!questionId) {
+    throw new Error('Falta el id de la pregunta.');
+  }
+
+  const { data, error } = await client
+    .from('questions')
+    .delete()
+    .eq('id', questionId)
+    .select('id');
+
+  if (error) {
+    throw error;
+  }
+
+  return { deleted: data?.length || 0 };
+}
+
+export async function deleteCloudQuestionsByScope(scope = {}) {
+  const client = requireSupabase();
+  await requireAdmin(client);
+
+  if (!scope.courseId) {
+    throw new Error('Selecciona un curso antes de eliminar preguntas por alcance.');
+  }
+
+  let query = client.from('questions').delete().eq('course_id', scope.courseId);
+
+  if (scope.type === 'level' || scope.type === 'challenge') {
+    if (!scope.levelId) {
+      throw new Error('Selecciona un nivel antes de eliminar preguntas por nivel o reto.');
+    }
+
+    query = query.eq('level_id', scope.levelId);
+  }
+
+  if (scope.type === 'challenge') {
+    if (!scope.challengeId) {
+      throw new Error('Selecciona un reto antes de eliminar preguntas por reto.');
+    }
+
+    query = query.eq('challenge_id', scope.challengeId);
+  }
+
+  const { data, error } = await query.select('id');
+
+  if (error) {
+    throw error;
+  }
+
+  return { deleted: data?.length || 0 };
+}
+
 export async function replaceCloudQuestionBank(localQuestions) {
   const client = requireSupabase();
   await requireAdmin(client);

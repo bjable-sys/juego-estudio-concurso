@@ -55,11 +55,14 @@ import {
 } from './services/cloudAcademicService.js';
 import {
   compareLocalAndCloudQuestions,
+  deleteCloudQuestion,
+  deleteCloudQuestionsByScope,
   downloadQuestionsFromCloud,
   estimateQuestionUpload,
   getCloudQuestionSummary,
   mergeQuestions,
   replaceCloudQuestionBank,
+  updateCloudQuestion,
   upsertQuestionsToCloud,
 } from './services/cloudQuestionService.js';
 import {
@@ -2470,7 +2473,38 @@ function App() {
     });
   }
 
-  function handleUpdateQuestion(question) {
+  function canEditCloudQuestionBank() {
+    return activeAccessMode === 'cloud' && cloudQuestionPrimary && cloudProfile?.role === 'admin';
+  }
+
+  async function handleUpdateQuestion(question) {
+    if (canEditCloudQuestionBank()) {
+      try {
+        const updatedQuestion = await updateCloudQuestion(question);
+        const nextCloudQuestions = cloudQuestions.map((item) =>
+          item.id === updatedQuestion.id ? updatedQuestion : item
+        );
+
+        if (!nextCloudQuestions.some((item) => item.id === updatedQuestion.id)) {
+          nextCloudQuestions.push(updatedQuestion);
+        }
+
+        setCloudQuestions(nextCloudQuestions);
+        setQuestionCloudSummary({
+          total: nextCloudQuestions.length,
+          active: nextCloudQuestions.filter((item) => isQuestionActive(item)).length,
+          inactive: nextCloudQuestions.length - nextCloudQuestions.filter((item) => isQuestionActive(item)).length,
+        });
+        setImportReport({ status: 'success', messages: [`Pregunta ${question.id} actualizada en Supabase.`] });
+      } catch (error) {
+        setImportReport({
+          status: 'error',
+          messages: [error.message || `No fue posible actualizar la pregunta ${question.id} en Supabase.`],
+        });
+      }
+      return;
+    }
+
     const nextQuestions = upsertQuestion({
       currentImportedQuestions: importedQuestions,
       question,
@@ -2481,10 +2515,42 @@ function App() {
     setImportReport({ status: 'success', messages: [`Pregunta ${question.id} actualizada.`] });
   }
 
-  function handleDeleteQuestion(questionId) {
-    const confirmed = window.confirm(`Eliminar la pregunta ${questionId}? Esta accion solo afecta el banco importado.`);
+  async function handleDeleteQuestion(questionId) {
+    const isCloudEdit = canEditCloudQuestionBank();
+    const confirmed = window.confirm(
+      isCloudEdit
+        ? `Eliminar la pregunta ${questionId} de Supabase? Esta accion afecta el banco remoto.`
+        : `Eliminar la pregunta ${questionId}? Esta accion solo afecta el banco importado.`
+    );
 
     if (!confirmed) {
+      return;
+    }
+
+    if (isCloudEdit) {
+      try {
+        const result = await deleteCloudQuestion(questionId);
+        const nextCloudQuestions = cloudQuestions.filter((question) => question.id !== questionId);
+
+        setCloudQuestions(nextCloudQuestions);
+        setQuestionCloudSummary({
+          total: nextCloudQuestions.length,
+          active: nextCloudQuestions.filter((item) => isQuestionActive(item)).length,
+          inactive: nextCloudQuestions.length - nextCloudQuestions.filter((item) => isQuestionActive(item)).length,
+        });
+        setImportReport({
+          status: 'success',
+          messages: [`Preguntas eliminadas de Supabase: ${result.deleted}.`],
+        });
+      } catch (error) {
+        setImportReport({
+          status: 'error',
+          messages: [
+            error.message || `No fue posible eliminar la pregunta ${questionId} en Supabase.`,
+            'Si la pregunta ya tiene respuestas históricas, conviene desactivarla en vez de eliminarla.',
+          ],
+        });
+      }
       return;
     }
 
@@ -2498,12 +2564,49 @@ function App() {
     setImportReport({ status: 'success', messages: [`Pregunta ${questionId} eliminada del banco importado.`] });
   }
 
-  function handleDeleteQuestionsByScope(scope) {
+  async function handleDeleteQuestionsByScope(scope) {
+    const isCloudEdit = canEditCloudQuestionBank();
     const confirmed = window.confirm(
-      `Eliminar preguntas importadas del alcance seleccionado? ${scope.courseId || ''} ${scope.levelId || ''} ${scope.challengeId || ''}`
+      isCloudEdit
+        ? `Eliminar preguntas de Supabase del alcance seleccionado? ${scope.courseId || ''} ${scope.levelId || ''} ${scope.challengeId || ''}`
+        : `Eliminar preguntas importadas del alcance seleccionado? ${scope.courseId || ''} ${scope.levelId || ''} ${scope.challengeId || ''}`
     );
 
     if (!confirmed) {
+      return;
+    }
+
+    if (isCloudEdit) {
+      try {
+        const result = await deleteCloudQuestionsByScope(scope);
+        const nextCloudQuestions = cloudQuestions.filter((question) => {
+          if (question.cursoId !== scope.courseId) return true;
+          if (scope.type === 'level' && question.nivelId !== scope.levelId) return true;
+          if (scope.type === 'challenge') {
+            return question.nivelId !== scope.levelId || question.retoId !== scope.challengeId;
+          }
+          return false;
+        });
+
+        setCloudQuestions(nextCloudQuestions);
+        setQuestionCloudSummary({
+          total: nextCloudQuestions.length,
+          active: nextCloudQuestions.filter((item) => isQuestionActive(item)).length,
+          inactive: nextCloudQuestions.length - nextCloudQuestions.filter((item) => isQuestionActive(item)).length,
+        });
+        setImportReport({
+          status: 'success',
+          messages: [`Preguntas eliminadas de Supabase: ${result.deleted}.`],
+        });
+      } catch (error) {
+        setImportReport({
+          status: 'error',
+          messages: [
+            error.message || 'No fue posible eliminar preguntas por alcance en Supabase.',
+            'Si existen respuestas históricas asociadas, usa desactivar preguntas en lugar de eliminarlas.',
+          ],
+        });
+      }
       return;
     }
 
@@ -5637,6 +5740,9 @@ function DesignerView({
           questionBank={questionBank}
           activeQuestionBank={activeQuestionBank}
           questionSourceLabel={activeAccessMode === 'cloud' && cloudQuestionPrimary ? 'Supabase' : 'Local'}
+          activeAccessMode={activeAccessMode}
+          cloudQuestionPrimary={cloudQuestionPrimary}
+          cloudProfile={cloudProfile}
           courses={courses}
           pendingImport={pendingImport}
           importReport={importReport}
@@ -7669,6 +7775,9 @@ function ImportQuestionsView({
   questionBank,
   activeQuestionBank,
   questionSourceLabel,
+  activeAccessMode,
+  cloudQuestionPrimary,
+  cloudProfile,
   courses,
   pendingImport,
   importReport,
@@ -7755,6 +7864,14 @@ function ImportQuestionsView({
   });
   const selectedQuestion = questionBank.find((question) => question.id === selectedQuestionId) || visibleQuestions[0];
   const importHistory = getQuestionImportHistory();
+  const canEditCloudBank = activeAccessMode === 'cloud' && cloudQuestionPrimary && cloudProfile?.role === 'admin';
+  const selectedQuestionIsImported = importedQuestions.some((question) => question.id === selectedQuestion?.id);
+  const selectedQuestionEditable = canEditCloudBank || selectedQuestionIsImported;
+  const selectedQuestionEditSource = canEditCloudBank
+    ? 'Supabase editable'
+    : selectedQuestionIsImported
+      ? 'Importada editable'
+      : 'Base no editable';
 
   return (
     <section className="view-stack">
@@ -7961,7 +8078,8 @@ function ImportQuestionsView({
           {selectedQuestion && (
             <QuestionEditor
               question={selectedQuestion}
-              editable={importedQuestions.some((question) => question.id === selectedQuestion.id)}
+              editable={selectedQuestionEditable}
+              editSourceLabel={selectedQuestionEditSource}
               onUpdate={onUpdateQuestion}
               onDelete={onDeleteQuestion}
             />
@@ -7972,8 +8090,12 @@ function ImportQuestionsView({
       <section className="panel-section danger-zone">
         <div>
           <p className="eyebrow">Eliminacion por alcance</p>
-          <h2>Borrar preguntas importadas filtradas</h2>
-          <p>Solo afecta preguntas importadas. Las preguntas base no se eliminan desde la app.</p>
+          <h2>{canEditCloudBank ? 'Borrar preguntas de Supabase filtradas' : 'Borrar preguntas importadas filtradas'}</h2>
+          <p>
+            {canEditCloudBank
+              ? 'Afecta el banco remoto de Supabase. Si hay historial asociado, es mas prudente desactivar preguntas puntuales.'
+              : 'Solo afecta preguntas importadas. Las preguntas base no se eliminan desde la app.'}
+          </p>
         </div>
         <div className="module-danger-actions">
           <button className="danger-link-button" type="button" onClick={() => onDeleteQuestionsByScope({ type: 'course', courseId: selectedCourse?.id || filters.courseId })}>
@@ -8160,7 +8282,7 @@ function QuestionBankFilters({ courses, filters, onChange }) {
   );
 }
 
-function QuestionEditor({ question, editable, onUpdate, onDelete }) {
+function QuestionEditor({ question, editable, editSourceLabel = '', onUpdate, onDelete }) {
   const [form, setForm] = useState(question);
 
   useEffect(() => {
@@ -8180,7 +8302,7 @@ function QuestionEditor({ question, editable, onUpdate, onDelete }) {
     <form className="question-editor panel-section" onSubmit={save}>
       <div className="card-topline">
         <span className={isQuestionActive(form) ? 'badge' : 'mastery-badge red'}>{isQuestionActive(form) ? 'Activa' : 'Inactiva'}</span>
-        <span>{editable ? 'Importada editable' : 'Base no editable'}</span>
+        <span>{editSourceLabel || (editable ? 'Editable' : 'Base no editable')}</span>
       </div>
       <h3>{question.id}</h3>
       <label>
@@ -8221,7 +8343,7 @@ function QuestionEditor({ question, editable, onUpdate, onDelete }) {
           Eliminar pregunta
         </button>
       </div>
-      {!editable && <p className="helper-text">Para modificar una pregunta base, exportala y vuelve a importarla con el mismo id.</p>}
+      {!editable && <p className="helper-text">Para modificar una pregunta base, exportala y vuelve a importarla con el mismo id, o activa el banco Supabase con un perfil admin.</p>}
     </form>
   );
 }
