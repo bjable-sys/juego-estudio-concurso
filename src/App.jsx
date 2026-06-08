@@ -4158,6 +4158,10 @@ function AppHeader({
   soundEnabled,
   onToggleSound,
 }) {
+  const showAdvancedHeader =
+    import.meta.env.DEV ||
+    new URLSearchParams(window.location.search).get('local') === 'true';
+
   return (
     <header className="app-header">
       <button className="brand-button" type="button" onClick={onDashboard}>
@@ -4175,18 +4179,18 @@ function AppHeader({
       <div className="user-chip">
         <span>{activeUser.slice(0, 1).toUpperCase()}</span>
         <strong>{activeUser}</strong>
-        <em>{sessionMode === 'cloud' ? 'Nube' : 'Local'}</em>
+        {showAdvancedHeader && <em>{sessionMode === 'cloud' ? 'Nube' : 'Local'}</em>}
         <button type="button" onClick={onToggleSound}>
           Sonido {soundEnabled ? 'on' : 'off'}
         </button>
-        <button type="button" onClick={onLogout}>Cambiar</button>
+        {showAdvancedHeader && <button type="button" onClick={onLogout}>Cambiar</button>}
         {sessionMode === 'cloud' && (
           <button type="button" onClick={onCloudSignOut}>
-            Salir nube
+            Salir
           </button>
         )}
       </div>
-      {sessionMode === 'cloud' && cloudProfile && (
+      {showAdvancedHeader && sessionMode === 'cloud' && cloudProfile && (
         <div className="cloud-profile-note">
           Supabase: {cloudProfile.display_name} - {cloudProfile.role}
         </div>
